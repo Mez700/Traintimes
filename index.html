@@ -1,0 +1,99 @@
+<!DOCTYPE html>
+<html lang="en">
+<title>My next trains</title>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" type="image/png" sizes="32x32" href="favicon-32.png">
+<link rel="icon" type="image/png" sizes="192x192" href="icon-192.png">
+<link rel="manifest" href="manifest.json">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<meta name="theme-color" content="#111111">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Trains">
+<link rel="stylesheet" href="https://www.w3schools.com/w3css/6/w3.css">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css?family=Raleway">
+
+<style>
+body,h1,h2 {font-family:"Raleway",sans-serif}
+.page {max-width:700px; margin:auto}
+</style>
+
+<body>
+
+<div class="page">
+
+  <div class="w3-container w3-black">
+    <h1>My next trains</h1>
+  </div>
+
+  <div class="w3-container w3-padding-16">
+    <p class="w3-text-grey">Next 3 direct trains on each route · updated <span id="updated">…</span></p>
+    <div id="routes"></div>
+  </div>
+
+</div>
+
+<script>
+{
+  // ---------------------------------------------------------------
+  // Each route is one row of data. To add another route, add a line.
+  // Look up station IDs at:
+  // https://api.tfl.gov.uk/StopPoint/Search/Clapton?modes=overground,national-rail
+  // ---------------------------------------------------------------
+  const ROUTES = [
+    { name: 'Lea Bridge → Stratford',       from: '910GLEABDGE', to: '910GSTFD'   },
+    { name: 'Clapton → Liverpool Street',   from: '910GCLAPTON', to: '910GLIVST'  }
+  ];
+
+  const RAIL_MODES = ['national-rail', 'overground'];   // Clapton is on the Overground
+  const $ = id => document.getElementById(id);
+  const pad = n => String(n).padStart(2, '0');
+
+  // Draw an empty box for each route, ready to fill
+  $('routes').innerHTML = ROUTES.map((r, i) => `
+    <h2 class="w3-large"><b>${r.name}</b></h2>
+    <p id="status${i}" class="w3-text-red"></p>
+    <ul id="list${i}" class="w3-ul w3-border w3-large w3-margin-bottom"><li>Loading…</li></ul>
+  `).join('');
+
+  async function loadRoute(route, i) {
+    const now = new Date();
+    const params = new URLSearchParams({
+      date: `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}`,
+      time: `${pad(now.getHours())}${pad(now.getMinutes())}`,
+      timeIs: 'Departing',
+      mode: [...RAIL_MODES, 'walking'].join(',')
+    });
+
+    try {
+      const res = await fetch(`https://api.tfl.gov.uk/Journey/JourneyResults/${route.from}/to/${route.to}?${params}`);
+      if (!res.ok) throw new Error('API answered ' + res.status);
+      const journeys = (await res.json()).journeys || [];
+
+      // Direct trains only (one train leg), first three
+      const next3 = journeys
+        .filter(j => j.legs.filter(l => RAIL_MODES.includes(l.mode.id)).length === 1)
+        .slice(0, 3);
+
+      $('list' + i).innerHTML = next3.length
+        ? next3.map(j => `<li><b>${j.startDateTime.slice(11,16)}</b> → ${j.arrivalDateTime.slice(11,16)} · ${j.duration} min</li>`).join('')
+        : '<li>No trains found.</li>';
+      $('status' + i).textContent = '';
+    } catch (e) {
+      $('status' + i).textContent = 'Could not load: ' + e.message;
+    }
+  }
+
+  function loadAll() {
+    ROUTES.forEach(loadRoute);           // fetch every route at the same time
+    const now = new Date();
+    $('updated').textContent = `${pad(now.getHours())}:${pad(now.getMinutes())}`;
+  }
+
+  loadAll();
+  setInterval(loadAll, 60000);   // refresh every minute
+}
+</script>
+</body>
+</html>
