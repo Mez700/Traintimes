@@ -1,0 +1,168 @@
+<!DOCTYPE html>
+<html lang="en">
+<title>My next trains</title>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" type="image/png" sizes="32x32" href="favicon-32.png">
+<link rel="icon" type="image/png" sizes="192x192" href="icon-192.png">
+<link rel="manifest" href="manifest.json">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<meta name="theme-color" content="#111111">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Trains">
+<link rel="stylesheet" href="https://www.w3schools.com/w3css/6/w3.css">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css?family=Raleway">
+
+<style>
+body,h1,h2 {font-family:"Raleway",sans-serif}
+.page {max-width:700px; margin:auto}
+</style>
+
+<body>
+
+<div class="page">
+
+  <div class="w3-container w3-black">
+    <h1>My next trains</h1>
+  </div>
+
+  <div class="w3-container w3-padding-16">
+    <!-- Direction filter -->
+    <div class="w3-bar w3-border w3-margin-bottom">
+      <button id="btnFrom" class="w3-bar-item w3-button" style="width:50%">From home</button>
+      <button id="btnTo"   class="w3-bar-item w3-button" style="width:50%">To home</button>
+    </div>
+    <p class="w3-text-grey">Next 3 direct trains on each route · updated <span id="updated">…</span></p>
+    <div id="routes"></div>
+  </div>
+
+</div>
+
+<script>
+{
+  // ---------------------------------------------------------------
+  // Each route is one row of data. To add another route, add a line.
+  // Look up station IDs at:
+  // https://api.tfl.gov.uk/StopPoint/Search/Clapton?modes=overground,national-rail
+  // ---------------------------------------------------------------
+  // Each route is written "from home". "To home" is the same route reversed.
+  const ROUTES = [
+    { home: 'Lea Bridge', homeId: '910GLEABDGE', away: 'Stratford',        awayId: '910GSTFD'  },
+    { home: 'Clapton',    homeId: '910GCLAPTON', away: 'Liverpool Street', awayId: '910GLIVST' }
+  ];
+
+  const RAIL_MODES = ['national-rail', 'overground'];   // Clapton is on the Overground
+  const $ = id => document.getElementById(id);
+  const pad = n => String(n).padStart(2, '0');
+
+  // "Home" = within this distance of either home station.
+  // To use your actual home instead, replace these with its latitude/longitude.
+  const HOME_POINTS = [
+    { lat: 51.5665, lon: -0.0368 },   // Lea Bridge station
+    { lat: 51.5616, lon: -0.0571 }    // Clapton station
+  ];
+  const HOME_RADIUS_KM = 1.5;
+
+  let direction = 'from';      // shown until your location is known
+  let userChose = false;       // once you tap a button, location stops overriding it
+  let loadCount = 0;           // so an old, slow answer can't overwrite a newer one
+
+  // Distance in km between two points on the Earth (haversine formula)
+  function distanceKm(a, b) {
+    const rad = d => d * Math.PI / 180;
+    const dLat = rad(b.lat - a.lat), dLon = rad(b.lon - a.lon);
+    const h = Math.sin(dLat / 2) ** 2 + Math.cos(rad(a.lat)) * Math.cos(rad(b.lat)) * Math.sin(dLon / 2) ** 2;
+    return 6371 * 2 * Math.asin(Math.sqrt(h));
+  }
+
+  // Ask the browser where you are: near home → "From home", elsewhere → "To home"
+  function pickDirectionFromLocation() {
+    if (!navigator.geolocation) return;
+    navigator.geolocation.getCurrentPosition(pos => {
+      if (userChose) return;
+      const here = { lat: pos.coords.latitude, lon: pos.coords.longitude };
+      const atHome = HOME_POINTS.some(p => distanceKm(here, p) <= HOME_RADIUS_KM);
+      const wanted = atHome ? 'from' : 'to';
+      if (wanted !== direction) { direction = wanted; showButtons(); loadAll(); }
+    }, () => { /* no permission or no signal: keep "From home" */ },
+    { timeout: 10000, maximumAge: 300000 });
+  }
+
+  // Turn the route list into the journeys for the chosen direction
+  function currentRoutes() {
+    return ROUTES.map(r => direction === 'from'
+      ? { name: `${r.home} → ${r.away}`, from: r.homeId, to: r.awayId }
+      : { name: `${r.away} → ${r.home}`, from: r.awayId, to: r.homeId });
+  }
+
+  // Highlight the selected button
+  function showButtons() {
+    $('btnFrom').className = 'w3-bar-item w3-button ' + (direction === 'from' ? 'w3-black' : 'w3-white');
+    $('btnTo').className   = 'w3-bar-item w3-button ' + (direction === 'to'   ? 'w3-black' : 'w3-white');
+  }
+
+  async function loadRoute(route, i, thisLoad) {
+    const now = new Date();
+    const params = new URLSearchParams({
+      date: `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}`,
+      time: `${pad(now.getHours())}${pad(now.getMinutes())}`,
+      timeIs: 'Departing',
+      mode: [...RAIL_MODES, 'walking'].join(',')
+    });
+
+    try {
+      const res = await fetch(`https://api.tfl.gov.uk/Journey/JourneyResults/${route.from}/to/${route.to}?${params}`);
+      if (res.status === 404) {   // TfL's way of saying "no trains running"
+        if (thisLoad !== loadCount) return;
+        $('list' + i).innerHTML = '<li>No direct trains running right now.</li>';
+        $('status' + i).textContent = '';
+        return;
+      }
+      if (!res.ok) throw new Error('API answered ' + res.status);
+      const journeys = (await res.json()).journeys || [];
+      if (thisLoad !== loadCount) return;   // direction changed while waiting
+
+      // Direct trains only (one train leg), first three
+      const next3 = journeys
+        .filter(j => j.legs.filter(l => RAIL_MODES.includes(l.mode.id)).length === 1)
+        .slice(0, 3);
+
+      $('list' + i).innerHTML = next3.length
+        ? next3.map(j => `<li><b>${j.startDateTime.slice(11,16)}</b> → ${j.arrivalDateTime.slice(11,16)} · ${j.duration} min</li>`).join('')
+        : '<li>No trains found.</li>';
+      $('status' + i).textContent = '';
+    } catch (e) {
+      if (thisLoad === loadCount) $('status' + i).textContent = 'Could not load: ' + e.message;
+    }
+  }
+
+  function loadAll() {
+    const thisLoad = ++loadCount;
+    const routes = currentRoutes();
+    // Redraw the empty boxes only when the direction changed
+    // (on the 1-minute refresh the old times stay until new ones arrive)
+    const first = $('name0');
+    if (!first || first.textContent !== routes[0].name) {
+      $('routes').innerHTML = routes.map((r, i) => `
+        <h2 class="w3-large"><b id="name${i}">${r.name}</b></h2>
+        <p id="status${i}" class="w3-text-red"></p>
+        <ul id="list${i}" class="w3-ul w3-border w3-large w3-margin-bottom"><li>Loading…</li></ul>
+      `).join('');
+    }
+    routes.forEach((r, i) => loadRoute(r, i, thisLoad));   // fetch every route at the same time
+    const now = new Date();
+    $('updated').textContent = `${pad(now.getHours())}:${pad(now.getMinutes())}`;
+  }
+
+  $('btnFrom').onclick = () => { userChose = true; direction = 'from'; showButtons(); loadAll(); };
+  $('btnTo').onclick   = () => { userChose = true; direction = 'to';   showButtons(); loadAll(); };
+
+  showButtons();
+  loadAll();
+  pickDirectionFromLocation();
+  setInterval(loadAll, 60000);   // refresh every minute
+}
+</script>
+</body>
+</html>
