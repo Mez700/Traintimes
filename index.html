@@ -113,7 +113,16 @@ body,h1,h2 {font-family:"Raleway",sans-serif}
 
     try {
       const res = await fetch(`https://api.tfl.gov.uk/Journey/JourneyResults/${route.from}/to/${route.to}?${params}`);
+try {
+      const res = await fetch(`https://api.tfl.gov.uk/Journey/JourneyResults/${route.from}/to/${route.to}?${params}`);
+      if (res.status === 404) {
+        if (thisLoad !== loadCount) return;
+        $('list' + i).innerHTML = '<li>No direct trains running right now.</li>';
+        $('status' + i).textContent = '';
+        return;
+      }
       if (!res.ok) throw new Error('API answered ' + res.status);
+      const journeys = (await res.json()).journeys || [];
       const journeys = (await res.json()).journeys || [];
       if (thisLoad !== loadCount) return;   // direction changed while waiting
 
