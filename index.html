@@ -1,0 +1,219 @@
+<!DOCTYPE html>
+<html lang="en">
+<title>My next trains</title>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" type="image/png" sizes="32x32" href="favicon-32.png">
+<link rel="icon" type="image/png" sizes="192x192" href="icon-192.png">
+<link rel="manifest" href="manifest.json">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<meta name="theme-color" content="#111111">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Trains">
+<link rel="stylesheet" href="https://www.w3schools.com/w3css/6/w3.css">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css?family=Raleway">
+
+<style>
+body,h1,h2 {font-family:"Raleway",sans-serif}
+.page {max-width:700px; margin:auto}
+</style>
+
+<body>
+
+<div class="page">
+
+  <div class="w3-container w3-black">
+    <h1>My next trains</h1>
+  </div>
+
+  <div class="w3-container w3-padding-16">
+    <!-- Direction filter -->
+    <div class="w3-bar w3-border w3-margin-bottom">
+      <button id="btnFrom" class="w3-bar-item w3-button" style="width:50%">From home</button>
+      <button id="btnTo"   class="w3-bar-item w3-button" style="width:50%">To home</button>
+    </div>
+    <p class="w3-text-grey">Direct trains in the next hour · updated <span id="updated">…</span></p>
+    <div id="routes"></div>
+  </div>
+
+</div>
+
+<script>
+{
+  // ---------------------------------------------------------------
+  // Each route is one row of data. To add another route, add a line.
+  // Look up station IDs at:
+  // https://api.tfl.gov.uk/StopPoint/Search/Clapton?modes=overground,national-rail
+  // ---------------------------------------------------------------
+  // Each route is written "from home". "To home" is the same route reversed.
+  const ROUTES = [
+    // lineId is TfL's line name, used for the delays banner (list: https://api.tfl.gov.uk/Line/Mode/national-rail,overground)
+    // homeNR / awayNR are the station names in National Rail's web addresses, for the "Live departures" link
+    // (check one at https://www.nationalrail.co.uk/live-trains/departures/<name>/)
+    { home: 'Lea Bridge', homeId: '910GLEABDGE', homeNR: 'lea-bridge',
+      away: 'Stratford',  awayId: '910GSTFD',    awayNR: 'stratford',               lineId: 'greater-anglia' },
+    { home: 'Clapton',    homeId: '910GCLAPTON', homeNR: 'clapton',
+      away: 'Liverpool Street', awayId: '910GLIVST', awayNR: 'london-liverpool-street', lineId: 'weaver' }
+  ];
+
+  const RAIL_MODES = ['national-rail', 'overground'];   // Clapton is on the Overground
+  const $ = id => document.getElementById(id);
+  const pad = n => String(n).padStart(2, '0');
+
+  // "Home" = within this distance of either home station.
+  // To use your actual home instead, replace these with its latitude/longitude.
+  const HOME_POINTS = [
+    { lat: 51.5665, lon: -0.0368 },   // Lea Bridge station
+    { lat: 51.5616, lon: -0.0571 }    // Clapton station
+  ];
+  const HOME_RADIUS_KM = 1.5;
+
+  let direction = 'from';      // shown until your location is known
+  let userChose = false;       // once you tap a button, location stops overriding it
+  let loadCount = 0;           // so an old, slow answer can't overwrite a newer one
+
+  // Distance in km between two points on the Earth (haversine formula)
+  function distanceKm(a, b) {
+    const rad = d => d * Math.PI / 180;
+    const dLat = rad(b.lat - a.lat), dLon = rad(b.lon - a.lon);
+    const h = Math.sin(dLat / 2) ** 2 + Math.cos(rad(a.lat)) * Math.cos(rad(b.lat)) * Math.sin(dLon / 2) ** 2;
+    return 6371 * 2 * Math.asin(Math.sqrt(h));
+  }
+
+  // Ask the browser where you are: near home → "From home", elsewhere → "To home"
+  function pickDirectionFromLocation() {
+    if (!navigator.geolocation) return;
+    navigator.geolocation.getCurrentPosition(pos => {
+      if (userChose) return;
+      const here = { lat: pos.coords.latitude, lon: pos.coords.longitude };
+      const atHome = HOME_POINTS.some(p => distanceKm(here, p) <= HOME_RADIUS_KM);
+      const wanted = atHome ? 'from' : 'to';
+      if (wanted !== direction) { direction = wanted; showButtons(); loadAll(); }
+    }, () => { /* no permission or no signal: keep "From home" */ },
+    { timeout: 10000, maximumAge: 300000 });
+  }
+
+  // Turn the route list into the journeys for the chosen direction
+  function currentRoutes() {
+    return ROUTES.map(r => direction === 'from'
+      ? { name: `${r.home} → ${r.away}`, from: r.homeId, to: r.awayId, lineId: r.lineId, nr: r.homeNR }
+      : { name: `${r.away} → ${r.home}`, from: r.awayId, to: r.homeId, lineId: r.lineId, nr: r.awayNR });
+  }
+
+  // Highlight the selected button
+  function showButtons() {
+    $('btnFrom').className = 'w3-bar-item w3-button ' + (direction === 'from' ? 'w3-black' : 'w3-white');
+    $('btnTo').className   = 'w3-bar-item w3-button ' + (direction === 'to'   ? 'w3-black' : 'w3-white');
+  }
+
+  const WINDOW_MINUTES = 60;    // show trains leaving within this many minutes
+  const MAX_REQUESTS = 6;       // TfL returns only a few journeys per request, so we ask again from the last one
+
+  // Ask TfL for journeys departing from a given moment (null = no trains running)
+  async function fetchJourneys(route, when) {
+    const params = new URLSearchParams({
+      date: `${when.getFullYear()}${pad(when.getMonth() + 1)}${pad(when.getDate())}`,
+      time: `${pad(when.getHours())}${pad(when.getMinutes())}`,
+      timeIs: 'Departing',
+      mode: [...RAIL_MODES, 'walking'].join(',')
+    });
+    const res = await fetch(`https://api.tfl.gov.uk/Journey/JourneyResults/${route.from}/to/${route.to}?${params}`);
+    if (res.status === 404) return null;   // TfL's way of saying "no trains running"
+    if (!res.ok) throw new Error('API answered ' + res.status);
+    return (await res.json()).journeys || [];
+  }
+
+  async function loadRoute(route, i, thisLoad) {
+    const now = new Date();
+    const cutoff = new Date(now.getTime() + WINDOW_MINUTES * 60000);
+
+    try {
+      // Keep asking from just after the last train found until we pass the cutoff
+      const found = new Map();   // keyed by departure time, so repeats are dropped
+      let from = now;
+      for (let n = 0; n < MAX_REQUESTS; n++) {
+        const journeys = await fetchJourneys(route, from);
+        if (journeys === null || journeys.length === 0) break;
+        if (thisLoad !== loadCount) return;   // direction changed while waiting
+
+        let latest = from;
+        for (const j of journeys) {
+          const start = new Date(j.startDateTime);
+          if (start > latest) latest = start;
+          const direct = j.legs.filter(l => RAIL_MODES.includes(l.mode.id)).length === 1;
+          if (direct && start >= now && start <= cutoff && !found.has(j.startDateTime)) found.set(j.startDateTime, j);
+        }
+        if (latest > cutoff || latest <= from) break;   // past the hour, or nothing new
+        from = new Date(latest.getTime() + 60000);
+      }
+      if (thisLoad !== loadCount) return;
+
+      const nextHour = [...found.values()].sort((a, b) => a.startDateTime.localeCompare(b.startDateTime));
+
+      $('list' + i).innerHTML = nextHour.length
+        ? nextHour.map(j => `<li><b>${j.startDateTime.slice(11,16)}</b> → ${j.arrivalDateTime.slice(11,16)} · ${j.duration} min</li>`).join('')
+        : '<li class="w3-text-red">No direct trains in the next hour.</li>';
+      $('status' + i).textContent = '';
+    } catch (e) {
+      if (thisLoad === loadCount) $('status' + i).textContent = 'Could not load: ' + e.message;
+    }
+  }
+
+  // Line status (Good service, Minor delays…) for every route's line, in one request
+  async function loadStatus(routes, thisLoad) {
+    const ids = [...new Set(routes.map(r => r.lineId))].join(',');
+    try {
+      const res = await fetch(`https://api.tfl.gov.uk/Line/${ids}/Status`);
+      if (!res.ok) throw new Error('API answered ' + res.status);
+      const lines = await res.json();
+      if (thisLoad !== loadCount) return;
+
+      routes.forEach((r, i) => {
+        const line = lines.find(l => l.id === r.lineId);
+        const box = $('line' + i);
+        if (!line || !box) return;
+        // A line can have several statuses at once; the lowest severity number is the worst
+        const worst = [...line.lineStatuses].sort((a, b) => a.statusSeverity - b.statusSeverity)[0];
+        const good = worst.statusSeverity === 10;   // 10 = Good service
+        box.className = 'w3-panel w3-padding-small ' + (good ? 'w3-pale-green' : 'w3-pale-red w3-leftbar w3-border-red');
+        box.textContent = `${line.name}: ${worst.statusSeverityDescription}` + (worst.reason && !good ? ` – ${worst.reason.replace(/^[^:]*:\s*/, '')}` : '');
+      });
+    } catch (e) {
+      routes.forEach((r, i) => { const box = $('line' + i); if (box) box.textContent = 'Line status unavailable'; });
+    }
+  }
+
+  function loadAll() {
+    const thisLoad = ++loadCount;
+    const routes = currentRoutes();
+    // Redraw the empty boxes only when the direction changed
+    // (on the 1-minute refresh the old times stay until new ones arrive)
+    const first = $('name0');
+    if (!first || first.textContent !== routes[0].name) {
+      $('routes').innerHTML = routes.map((r, i) => `
+        <h2 class="w3-large"><b id="name${i}">${r.name}</b>
+          <a class="w3-small w3-right w3-text-blue" target="_blank" rel="noopener"
+             href="https://www.nationalrail.co.uk/live-trains/departures/${r.nr}/">Live departures ↗</a></h2>
+        <div id="line${i}" class="w3-panel w3-padding-small w3-light-grey">Checking line status…</div>
+        <p id="status${i}" class="w3-text-red"></p>
+        <ul id="list${i}" class="w3-ul w3-border w3-large w3-margin-bottom"><li>Loading…</li></ul>
+      `).join('');
+    }
+    routes.forEach((r, i) => loadRoute(r, i, thisLoad));   // fetch every route at the same time
+    loadStatus(routes, thisLoad);
+    const now = new Date();
+    $('updated').textContent = `${pad(now.getHours())}:${pad(now.getMinutes())}`;
+  }
+
+  $('btnFrom').onclick = () => { userChose = true; direction = 'from'; showButtons(); loadAll(); };
+  $('btnTo').onclick   = () => { userChose = true; direction = 'to';   showButtons(); loadAll(); };
+
+  showButtons();
+  loadAll();
+  pickDirectionFromLocation();
+  setInterval(loadAll, 60000);   // refresh every minute
+}
+</script>
+</body>
+</html>
